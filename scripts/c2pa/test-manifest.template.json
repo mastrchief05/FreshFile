@@ -1,0 +1,5 @@
+{"alg":"es256","private_key":"__CERTS__/es256.pem","sign_cert":"__CERTS__/es256.pub","ta_url":null,
+ "claim_generator_info":[{"name":"FreshFile-Test-Signer","version":"1.0"}],
+ "title":"SECRET-TITLE-Leon","assertions":[
+  {"label":"c2pa.actions.v2","data":{"actions":[{"action":"c2pa.created","digitalSourceType":"http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia","softwareAgent":{"name":"SECRET-AI-GENERATOR"}}]}},
+  {"label":"stds.schema-org.CreativeWork","kind":"Json","data":{"@context":"https://schema.org","@type":"CreativeWork","author":[{"@type":"Person","name":"SECRET-AUTHOR-NAME"}]}}]}
