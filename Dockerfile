@@ -40,6 +40,19 @@ RUN npm run typecheck && npm test && npm run build
 FROM build AS test
 RUN npm run test:integration
 
+# `docker build --target c2pa .` proves C2PA / Content Credentials removal with
+# real manifests: pinned public c2pa-rs fixtures (SHA-256 checked), formats signed
+# with the c2pa-rs test certificate, pinned c2patool, and the same
+# ExifTool/qpdf/ffmpeg/ImageMagick as the runtime. Needs network at build time.
+FROM build AS c2pa
+USER root
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+  && rm -rf /var/lib/apt/lists/*
+COPY scripts/c2pa ./scripts/c2pa
+RUN OUT=/tmp/ffc2pa ./scripts/c2pa/fetch-fixtures.sh
+RUN RUN_C2PA_INTEGRATION=1 C2PA_FIXTURES=/tmp/ffc2pa npx vitest run tests/integration/c2pa-removal.test.ts
+
 FROM build AS prod-deps
 RUN npm prune --omit=dev
 

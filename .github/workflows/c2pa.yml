@@ -1,0 +1,23 @@
+name: C2PA removal
+
+# Runs the C2PA / Content Credentials regression suite inside the Docker `c2pa`
+# stage, i.e. against the exact ExifTool/qpdf/ffmpeg/ImageMagick the runtime
+# ships. Fixtures come from a pinned contentauth/c2pa-rs commit (SHA-256
+# verified), c2patool is pinned in scripts/c2pa/fetch-fixtures.sh.
+# Known gaps are encoded as `it.fails` in tests/integration/c2pa-removal.test.ts
+# so the job is green on main and turns red when a gap is closed without
+# flipping its test.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  c2pa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - run: docker build --target c2pa --progress=plain .
