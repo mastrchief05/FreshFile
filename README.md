@@ -128,9 +128,44 @@ lacks one of its optional capabilities; this layer exists so that a blind
 inspector can never silently weaken the validation. It runs on the server and
 in the browser.
 
+### C2PA / Content Credentials
+
+Since 1.3.0 FreshFile removes C2PA manifests (Content Credentials) on every
+path, server and browser:
+
+- JPEG APP11 / JUMBF (also multi-segment manifests and JUMBF hidden after EOI),
+  PNG `caBX`, WebP/WAV `C2PA` chunks, the MP4/MOV/HEIC/AVIF/M4A C2PA `uuid`
+  box, TIFF tag `0xcd41`, GIF, MP3/FLAC, SVG `<c2pa:manifest>`, and the XMP
+  `dcterms:provenance` pointer to remote manifests.
+- PDF: C2PA associated files (`/AF` with `/AFRelationship /C2PA_Manifest`,
+  `application/c2pa` attachments), `/C2PA` property dictionaries and all XMP
+  `/Metadata` streams, followed by a full qpdf rewrite so no old revision
+  stays recoverable.
+- TIFF: the C2PA tag is dropped before the ImageMagick rewrite; ICC profile
+  and pixels are preserved.
+
+After every clean a structural provenance verifier
+(`findProvenanceResidue`) re-reads the output. If anything C2PA-like is left,
+the clean **fails closed** with `CleaningFailedError` category
+`provenance_residue` (HTTP 422 on freshfile.io) instead of delivering the file.
+
+Limits — what FreshFile does **not** do:
+
+- **Invisible watermarks and soft bindings** (e.g. TrustMark, Digimarc) live in
+  the pixels or audio samples. FreshFile does not re-encode content, so they
+  stay, and a manifest can still be looked up from them (fingerprint or
+  watermark lookup in a manifest cloud). Visible "AI" labels stay too.
+- **Other PDF attachments stay.** Only C2PA attachments and XMP are removed;
+  e.g. a ZUGFeRD/Factur-X invoice XML is kept because it is document content.
+- In PDF content streams the data-less marked-content tag `/C2PA` (a `BDC`
+  operator name) currently remains; the manifest data it pointed to is gone.
+- **Some MOV and AVIF files are currently rejected** (MOV with variable frame
+  rate, AVIF whose encoder name sits in the handler box) — a separate fix is
+  pending. They are never delivered with residue.
+
 ### Why ExifTool is pinned
 
-The Docker image installs ExifTool 13.59 from the official upstream tag
+The Docker image installs ExifTool 13.64 from the official upstream tag
 (checksum-verified) instead of the distro package: Debian bookworm ships
 12.57, which cannot read ADTS AAC files. CI runs the integration suite inside
 the image, so the tests exercise exactly the tool versions that ship.

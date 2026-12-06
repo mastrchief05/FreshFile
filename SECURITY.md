@@ -13,6 +13,12 @@ response within a few days.
 Never attach private files to a report — reproduce with a synthetic sample,
 e.g. `exiftool -Artist=test -GPSLatitude=48.1 sample.jpg`.
 
+C2PA / Content Credentials that survive cleaning (a manifest that `c2patool`
+still finds, or JUMBF/`caBX`/C2PA `uuid` data left in the output) are security
+issues too. Out of scope, by design: invisible watermarks and soft bindings in
+the pixels/samples (e.g. TrustMark, Digimarc) and fingerprint lookups — see
+"C2PA / Content Credentials" in the README for the full list of limits.
+
 ## Scope
 
 - The `freshfile` npm package (engine, CLI, browser entry)
