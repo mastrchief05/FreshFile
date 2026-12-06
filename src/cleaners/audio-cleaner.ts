@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ExifToolRunner } from "../runtime/exiftool-runner";
+import { parseItunSmpb, type GaplessInfo } from "../formats/mp4-gapless";
+import { addGaplessEditListToFile, neutralizeHandlerNamesInFile } from "./bmff-postprocess";
 import { defaultExifToolRunner, ExifToolError } from "../runtime/exiftool-runner";
 import type { ToolRunner } from "../runtime/media-tool-runner";
 import { defaultFfmpegRunner, defaultFfprobeRunner, MediaToolError } from "../runtime/media-tool-runner";
@@ -121,6 +123,18 @@ async function cleanWithExifTool(outputPath: string, options: AudioCleanerOption
   await runner(buildAudioExifToolArgs(outputPath), { timeoutMs: options.timeoutMs ?? 30_000 });
 }
 
+// iTunSMPB holds only playback numbers (priming, padding, sample count); it is
+// re-expressed as an edit list after cleaning, so playback stays gapless.
+async function readGaplessInfo(filePath: string, options: AudioCleanerOptions): Promise<GaplessInfo | null> {
+  try {
+    const metadata = await inspectAudioMetadata(filePath, options);
+    const value = Object.entries(metadata).find(([key]) => /(^|:)iTunSMPB$/i.test(key))?.[1];
+    return parseItunSmpb(value);
+  } catch {
+    return null;
+  }
+}
+
 async function cleanWithStreamCopy(inputPath: string, outputPath: string, options: AudioCleanerOptions) {
   const runner = options.ffmpegRunner ?? defaultFfmpegRunner;
   const temporaryOutputPath = path.join(
@@ -141,7 +155,11 @@ export async function cleanAudioMetadata(inputPath: string, outputPath: string, 
 
   if (EXIFTOOL_WRITABLE_AUDIO_EXTENSIONS.has(path.extname(outputPath).toLowerCase())) {
     try {
+      // Read the gapless data (encoder delay/padding) before -all= drops it.
+      const gapless = await readGaplessInfo(inputPath, options);
       await cleanWithExifTool(outputPath, options);
+      await neutralizeHandlerNamesInFile(outputPath);
+      if (gapless) await addGaplessEditListToFile(outputPath, gapless);
       await validateCleanedAudio(inputPath, outputPath, options);
       return { outputPath, strategy: "exiftool-metadata" as const };
     } catch (error) {

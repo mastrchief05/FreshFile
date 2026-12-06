@@ -22,7 +22,8 @@
 // - XMP packets (and SVG/XML documents) declaring a c2pa.org namespace or
 //   carrying dcterms:provenance (the remote-manifest pointer);
 // - PDF: /AFRelationship /C2PA_Manifest, a C2PA embedded file, a /C2PA
-//   dictionary entry, or any of the above inside (Flate-decoded) streams.
+//   dictionary entry or marked-content tag, or any of the above inside
+//   (Flate-decoded) streams.
 //
 // Invisible watermarks and soft bindings live in the pixels/samples
 // themselves and are out of scope by design: they cannot be detected or
@@ -399,10 +400,13 @@ function scanPdfTokens(text: string, findings: ProvenanceFinding[], base: number
   const mime = /\/Subtype\s*\/application#2[Ff]c2pa\b|\/application#2[Ff]x-c2pa/.exec(text);
   if (mime) findings.push({ kind: `pdf-embedded-c2pa${where}`, offset: base + mime.index });
   // "/C2PA" as a dictionary KEY (followed by a value: reference, dict, array,
-  // string). A marked-content tag in a content stream ("/C2PA /MC1 BDC") is a
-  // bare name that carries no data and is not flagged; neither is "C2PA" in text.
+  // string). "C2PA" in page text is not flagged.
   const key = /\/C2PA(?=[\s\x00]*(?:\d+\s+\d+\s+R\b|<<|\[|\())/.exec(text);
   if (key) findings.push({ kind: `pdf-c2pa-key${where}`, offset: base + key.index });
+  // "/C2PA" as a marked-content tag in a content stream ("/C2PA /MC1 BDC",
+  // "/C2PA BMC"): the cleaner unwraps these, so one left over is residue.
+  const marked = /\/C2PA[\s\x00]*(?:\/[^\s\x00/<>[\]()%{}]+[\s\x00]*BDC\b|BMC\b)/.exec(text);
+  if (marked) findings.push({ kind: `pdf-c2pa-marked-content${where}`, offset: base + marked.index });
 }
 
 function scanPdf(bytes: Uint8Array, findings: ProvenanceFinding[], budget: InflateBudget) {

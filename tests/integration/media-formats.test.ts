@@ -39,6 +39,39 @@ describe.skipIf(!runIntegration)("media integration formats", () => {
     await expect(validateCleanedVideo(original, cleaned)).resolves.toMatchObject({ valid: true });
   });
 
+  it("keeps VFR MOV timing and audio intact (in-place metadata cleaning, no remux)", async () => {
+    const original = path.join(tempDir, "vfr.mov");
+    const cleaned = path.join(tempDir, "vfr-cleaned.mov");
+    // Variable frame rate: 30 fps, every third frame dropped; plus AAC audio and metadata.
+    ffmpeg([
+      "-f", "lavfi", "-i", "testsrc=duration=2:size=64x64:rate=30",
+      "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+      "-vf", "select='not(eq(mod(n\\,3)\\,2))'", "-fps_mode", "vfr",
+      "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+      "-metadata", "title=Secret", "-metadata", "comment=private",
+      "-y", original
+    ]);
+    const timeline = (file: string) =>
+      spawnSync(
+        process.env.FFPROBE_PATH ?? "ffprobe",
+        ["-v", "error", "-show_entries", "packet=stream_index,pts,dts,duration,size", "-of", "csv=p=0", file],
+        { encoding: "utf8" }
+      ).stdout;
+    const audioMd5 = (file: string) =>
+      spawnSync(process.env.FFMPEG_PATH ?? "ffmpeg", ["-v", "error", "-i", file, "-map", "0:a", "-f", "md5", "-"], {
+        encoding: "utf8"
+      }).stdout.trim();
+
+    const result = await cleanVideoMetadata(original, cleaned);
+    expect(result.strategy).toBe("exiftool-metadata");
+    await expect(validateCleanedVideo(original, cleaned)).resolves.toMatchObject({ valid: true });
+    expect(timeline(cleaned)).toBe(timeline(original));
+    expect(timeline(original).length).toBeGreaterThan(0);
+    expect(audioMd5(cleaned)).toBe(audioMd5(original));
+    expect(audioMd5(original)).toMatch(/^MD5=/);
+    expect((await fs.readFile(cleaned)).includes("Secret")).toBe(false);
+  });
+
   it("cleans MKV metadata via FFmpeg stream copy", async () => {
     const source = path.join(tempDir, "src2.mp4");
     const original = path.join(tempDir, "src.mkv");

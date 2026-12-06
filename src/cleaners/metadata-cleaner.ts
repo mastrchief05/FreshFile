@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import type { ExifToolRunner } from "../runtime/exiftool-runner";
 import { defaultExifToolRunner, ExifToolError } from "../runtime/exiftool-runner";
 import { defaultImageMagickRunner, type ToolRunner } from "../runtime/media-tool-runner";
+import { neutralizeHandlerNamesInFile } from "./bmff-postprocess";
 
 export type MetadataMap = Record<string, unknown>;
 
@@ -47,6 +48,9 @@ export async function cleanImageMetadata(
   await fs.copyFile(inputPath, outputPath);
   const runner = options.runner ?? defaultExifToolRunner;
   await runner(buildCleanExifToolArgs(outputPath), { timeoutMs: options.timeoutMs ?? 15_000 });
+  // HEIC/HEIF/AVIF: ExifTool cannot write the 'hdlr' name (e.g. "cavif - ..."),
+  // an encoder fingerprint; blank it in place instead of rejecting the file.
+  await neutralizeHandlerNamesInFile(outputPath);
   return outputPath;
 }
 
@@ -219,7 +223,7 @@ const allowedColorPattern = /^(ICC_Profile|ExifIFD|IFD0|EXIF|PNG|File):.*(Color|
 // Structural container fields that describe playback/rendering, not user or tool
 // provenance. Grounded against real `exiftool -G1` output for cleaned files.
 const structuralPatterns: RegExp[] = [
-  /^(QuickTime|Track\d+):(MajorBrand|MinorVersion|CompatibleBrands|MovieHeaderVersion|TimeScale|Duration|PreferredRate|PreferredVolume|PreviewTime|PreviewDuration|PosterTime|SelectionTime|SelectionDuration|CurrentTime|NextTrackID|MediaDataSize|MediaDataOffset|TrackHeaderVersion|TrackID|TrackLayer|TrackVolume|TrackDuration|MatrixStructure|MediaHeaderVersion|MediaTimeScale|MediaDuration|MediaLanguageCode|HandlerType|HandlerVendorID|GraphicsMode|OpColor|CompressorID|CompressorName|SourceImageWidth|SourceImageHeight|XResolution|YResolution|BitDepth|PixelAspectRatio|BufferSize|MaxBitrate|AverageBitrate|VideoFrameRate|VideoScanType|Balance|AudioFormat|AudioChannels|AudioBitsPerSample|AudioSampleRate|ImageWidth|ImageHeight|Rotation)$/,
+  /^(QuickTime|Track\d+):(MajorBrand|MinorVersion|CompatibleBrands|MovieHeaderVersion|TimeScale|Duration|PreferredRate|PreferredVolume|PreviewTime|PreviewDuration|PosterTime|SelectionTime|SelectionDuration|CurrentTime|NextTrackID|MediaDataSize|MediaDataOffset|TrackHeaderVersion|TrackID|TrackLayer|TrackVolume|TrackDuration|MatrixStructure|MediaHeaderVersion|MediaTimeScale|MediaDuration|MediaLanguageCode|HandlerType|HandlerVendorID|GraphicsMode|OpColor|CompressorID|CompressorName|SourceImageWidth|SourceImageHeight|XResolution|YResolution|BitDepth|PixelAspectRatio|BufferSize|MaxBitrate|AverageBitrate|VideoFrameRate|VideoScanType|Balance|AudioFormat|AudioChannels|AudioBitsPerSample|AudioSampleRate|ImageWidth|ImageHeight|Rotation|CleanApertureDimensions|ProductionApertureDimensions|EncodedPixelsDimensions)$/,
   // HEIF/AVIF still images (HEIC, AVIF) report codec configuration and color
   // signaling under the QuickTime group; none of it identifies user or tool.
   /^QuickTime:(ColorProfiles|ColorPrimaries|TransferCharacteristics|MatrixCoefficients|VideoFullRangeFlag|ImageSpatialExtent|CleanAperture|ImagePixelDepth|HEVCConfigurationVersion|GeneralProfileSpace|GeneralTierFlag|GeneralProfileIDC|GenProfileCompatibilityFlags|ConstraintIndicatorFlags|GeneralLevelIDC|MinSpatialSegmentationIDC|ParallelismType|ChromaFormat|ChromaSamplePosition|BitDepthLuma|BitDepthChroma|AverageFrameRate|ConstantFrameRate|NumTemporalLayers|TemporalIDNested|AV1ConfigurationVersion|SeqProfile|SeqLevelIdx0|SeqTier0|HighBitdepth|TwelveBit|Monochrome|ChromaSubsamplingX|ChromaSubsamplingY|MaxContentLightLevel|MaxPicAverageLightLevel|MaxCLL|MaxFALL|MasteringDisplay\w*|MaxLuminance|MinLuminance|WhitePoint\w*|ColorRepresentation)$/,
