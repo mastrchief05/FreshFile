@@ -40,6 +40,35 @@ RUN npm run typecheck && npm test && npm run build
 FROM build AS test
 RUN npm run test:integration
 
+# `docker build --target c2pa .` proves C2PA / Content Credentials removal with
+# real manifests: pinned public c2pa-rs fixtures (SHA-256 checked), formats signed
+# with the c2pa-rs test certificate, pinned c2patool, and the same
+# ExifTool/qpdf/ffmpeg/ImageMagick as the runtime. Needs network at build time.
+# c2patool needs glibc >= 2.39 but the runtime image is bookworm (2.36). It is
+# downloaded in a trixie stage and run through trixie's own loader/libc, so
+# the tools under test (ExifTool/qpdf/ffmpeg/ImageMagick) stay those of `tools`.
+FROM debian:trixie-slim AS c2patool
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+  && rm -rf /var/lib/apt/lists/*
+COPY scripts/c2pa/install-c2patool.sh /install-c2patool.sh
+RUN /install-c2patool.sh /opt/c2patool/bin \
+  && mkdir -p /opt/c2patool/lib \
+  && cp -L /lib/x86_64-linux-gnu/libc.so.6 /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libgcc_s.so.1 /lib/x86_64-linux-gnu/ld-linux-x86-64.so.2 /opt/c2patool/lib/ \
+  && printf '#!/bin/sh\nexec /opt/c2patool/lib/ld-linux-x86-64.so.2 --library-path /opt/c2patool/lib /opt/c2patool/bin/c2patool "$@"\n' > /opt/c2patool/c2patool \
+  && chmod +x /opt/c2patool/c2patool \
+  && /opt/c2patool/c2patool --version
+
+FROM build AS c2pa
+USER root
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=c2patool /opt/c2patool /opt/c2patool
+ENV C2PATOOL=/opt/c2patool/c2patool
+COPY scripts/c2pa ./scripts/c2pa
+RUN OUT=/tmp/ffc2pa ./scripts/c2pa/fetch-fixtures.sh
+RUN RUN_C2PA_INTEGRATION=1 C2PA_FIXTURES=/tmp/ffc2pa npx vitest run tests/integration/c2pa-removal.test.ts
+
 FROM build AS prod-deps
 RUN npm prune --omit=dev
 
