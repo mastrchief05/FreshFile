@@ -52,9 +52,23 @@ function c2paManifestPresent(file: string) {
   throw new Error(`c2patool gave an unexpected answer for ${file}: ${out.slice(0, 200)}`);
 }
 
-function decodes(file: string) {
+function exifSize(file: string) {
+  const r = spawnSync(process.env.EXIFTOOL_PATH ?? "exiftool", ["-s3", "-ImageSize", file], { encoding: "utf8" });
+  return r.stdout.trim();
+}
+
+// The runtime image's FFmpeg (bookworm, 5.1) has no HEIF/AVIF still decoder, so
+// for that family the check is: ExifTool still parses the container and reports
+// the same image size as the source file.
+const HEIF_FAMILY = /\.(heic|heif|avif)$/i;
+
+function decodes(file: string, source: string) {
   if (file.endsWith(".pdf")) return spawnSync("qpdf", ["--check", file]).status === 0;
   if (file.endsWith(".svg")) return true;
+  if (HEIF_FAMILY.test(file)) {
+    const size = exifSize(file);
+    return size !== "" && size === exifSize(source);
+  }
   const r = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-f", "null", "-"], { encoding: "utf8" });
   return r.status === 0;
 }
@@ -88,7 +102,7 @@ describe.skipIf(!run)("C2PA removal (server pipeline = CLI + /api/clean)", () =>
       await cleanFile(upload, file, cleaned);
       expect(c2paManifestPresent(cleaned)).toBe(false);
       expect(residue(cleaned)).toEqual([]);
-      expect(decodes(cleaned)).toBe(true);
+      expect(decodes(cleaned, file)).toBe(true);
     }, 120_000);
   }
 });
@@ -105,7 +119,7 @@ describe.skipIf(!run)("C2PA removal (browser cleaners = freshfile.io on-device p
       fs.writeFileSync(target, cleaned);
       expect(c2paManifestPresent(target)).toBe(false);
       expect(residue(target)).toEqual([]);
-      expect(decodes(target)).toBe(true);
+      expect(decodes(target, file)).toBe(true);
     });
   }
 });

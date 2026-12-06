@@ -7,7 +7,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="${OUT:-${TMPDIR:-/tmp}/freshfile-c2pa-fixtures}"
 C2PA_RS_SHA=f2d94bd6c210fc820152930acc4516b282c20328
-C2PATOOL_VERSION=0.27.23
+C2PATOOL_VERSION="${C2PATOOL_VERSION:-0.27.23}"
 BASE="https://raw.githubusercontent.com/contentauth/c2pa-rs/${C2PA_RS_SHA}/sdk/tests/fixtures"
 mkdir -p "$OUT/src/certs" "$OUT/real" "$OUT/signed" "$OUT/bin"
 cd "$OUT/src"
@@ -15,10 +15,12 @@ while read -r sum name; do
   [ -f "$name" ] || curl -fsSL "$BASE/$name" -o "$name"
 done < "$HERE/fixtures.sha256"
 sha256sum -c --quiet "$HERE/fixtures.sha256"
-if [ ! -x "$OUT/bin/c2patool" ]; then
-  curl -fsSL "https://github.com/contentauth/c2pa-rs/releases/download/c2patool-v${C2PATOOL_VERSION}/c2patool-v${C2PATOOL_VERSION}-x86_64-unknown-linux-gnu.tar.gz" | tar xz -C "$OUT/bin" --strip-components=1
+# C2PATOOL may point at a prebuilt binary/wrapper (the Docker c2pa stage does,
+# because c2patool needs a newer glibc than the bookworm runtime image).
+if [ -z "${C2PATOOL:-}" ] && [ ! -x "$OUT/bin/c2patool" ]; then
+  C2PATOOL_VERSION="$C2PATOOL_VERSION" "$HERE/install-c2patool.sh" "$OUT/bin"
 fi
-C2PATOOL="$OUT/bin/c2patool"
+C2PATOOL="${C2PATOOL:-$OUT/bin/c2patool}"
 cp C.jpg CACA.jpg cloud.jpg exp-test1.png legacy.mp4 express-signed.pdf "$OUT/real/"
 sed "s#__CERTS__#$OUT/src/certs#g" "$HERE/test-manifest.template.json" > "$OUT/manifest.json"
 python3 - "$OUT" <<'PY'
