@@ -8,7 +8,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { cleanFile } from "@/pipeline/clean-file";
+import { CleaningFailedError, cleanFile } from "@/pipeline/clean-file";
+import { findProvenanceResidue } from "@/validation/provenance-verifier";
 import { validateUploadedFile } from "@/validation/file-validation";
 import { cleanImageInBrowser, detectBrowserImageKind } from "@/browser/client-image-cleaner";
 import { cleanMediaInBrowser, detectBrowserMediaKind } from "@/browser/client-media-cleaner";
@@ -30,14 +31,37 @@ const NEEDLES: Array<[string, Buffer]> = [
   ["SECRET-", Buffer.from("SECRET-")]
 ];
 
-// Known gaps found in phase 1 (2026-12-06). Each flips to a normal assertion
-// once the fix lands - `it.fails` turns red the moment the gap is closed.
+// Known gaps: pre-existing, non-C2PA failures (legacy A5, separate PR). The server
+// pipeline REJECTS these files today, so no residue is ever delivered (asserted
+// below); `it.fails` turns red the moment the underlying bug is fixed.
+// The phase-1 C2PA gaps (express-signed.pdf, signed-TUSCANY.TIF) are closed.
 const KNOWN_SERVER_GAPS = new Set([
-  "express-signed.pdf", // C2PA embedded file (/AF + EmbeddedFiles) + /C2PA page property survive -all= and qpdf
-  "signed-TUSCANY.TIF", // ImageMagick cannot read the TIFF while tag 0xcd41 (C2PA) is present
-  "signed-c.mov", // pre-existing: stream-copy fallback changes VFR frame count (not C2PA-specific)
-  "signed-sample1.avif" // pre-existing: HandlerDescription "cavif - ..." treated as sensitive
+  "signed-c.mov", // stream-copy fallback changes VFR frame count (not C2PA-specific)
+  "signed-sample1.avif" // HandlerDescription "cavif - ..." treated as sensitive
 ]);
+
+const exiftool = process.env.EXIFTOOL_PATH ?? "exiftool";
+
+function iccDescription(file: string) {
+  const r = spawnSync(exiftool, ["-q", "-q", "-s3", "-ICC_Profile:ProfileDescription", file], { encoding: "utf8" });
+  return r.stdout.trim() || null;
+}
+
+// Pixel-exact comparison (ImageMagick absolute-error count must be 0).
+function pixelsIdentical(a: string, b: string) {
+  const r = spawnSync("compare", ["-metric", "AE", a, b, "null:"], { encoding: "utf8" });
+  return r.status === 0 && r.stderr.trim().split(/\s/)[0] === "0";
+}
+
+function renderPdf(file: string, prefix: string) {
+  execFileSync("pdftoppm", ["-r", "72", "-png", file, prefix]);
+  const dir = path.dirname(prefix);
+  return fs
+    .readdirSync(dir)
+    .filter((name) => name.startsWith(path.basename(prefix)) && name.endsWith(".png"))
+    .sort()
+    .map((name) => path.join(dir, name));
+}
 
 function residue(file: string) {
   const bytes = fs.readFileSync(file);
@@ -102,9 +126,114 @@ describe.skipIf(!run)("C2PA removal (server pipeline = CLI + /api/clean)", () =>
       await cleanFile(upload, file, cleaned);
       expect(c2paManifestPresent(cleaned)).toBe(false);
       expect(residue(cleaned)).toEqual([]);
+      expect(findProvenanceResidue(new Uint8Array(fs.readFileSync(cleaned)))).toEqual([]);
       expect(decodes(cleaned, file)).toBe(true);
+      // Colour fidelity: an ICC profile in the original survives the clean.
+      const icc = iccDescription(file);
+      if (icc) expect(iccDescription(cleaned)).toBe(icc);
     }, 120_000);
   }
+
+  for (const name of KNOWN_SERVER_GAPS) {
+    const file = fixtures.find((candidate) => path.basename(candidate) === name);
+    if (!file) continue;
+    it(`never delivers C2PA residue for ${name} (rejected or clean)`, async () => {
+      const upload = await validateUploadedFile(fs.readFileSync(file), name);
+      const cleaned = path.join(out, `pre-existing-${name}`);
+      const outcome = await cleanFile(upload, file, cleaned).then(
+        () => "cleaned" as const,
+        (error: unknown) => error
+      );
+      if (outcome === "cleaned") {
+        expect(c2paManifestPresent(cleaned)).toBe(false);
+        expect(findProvenanceResidue(new Uint8Array(fs.readFileSync(cleaned)))).toEqual([]);
+      } else {
+        expect(outcome).toBeInstanceOf(CleaningFailedError);
+      }
+    }, 120_000);
+  }
+
+  it("fails closed with provenance_residue when residue survives the server clean", async () => {
+    // A manifest store hidden in the entropy-coded data survives ExifTool
+    // (which never touches scan data); the verifier must reject the output.
+    const source = fs.readFileSync(path.join(root, "src", "IMG_0003.jpg"));
+    const jumd = Buffer.concat([
+      Buffer.from("jumdc2pa"),
+      Buffer.from("00110010800000aa00389b71", "hex"),
+      Buffer.from([0x03]),
+      Buffer.from("c2pa\0")
+    ]);
+    const jumdBox = Buffer.concat([Buffer.alloc(4), jumd]);
+    jumdBox.writeUInt32BE(jumdBox.length);
+    const superbox = Buffer.concat([Buffer.alloc(4), Buffer.from("jumb"), jumdBox]);
+    superbox.writeUInt32BE(superbox.length);
+    const eoi = source.lastIndexOf(Buffer.from([0xff, 0xd9]));
+    const tampered = Buffer.concat([source.subarray(0, eoi), superbox, source.subarray(eoi)]);
+    const file = path.join(out, "scan-residue.jpg");
+    fs.writeFileSync(file, tampered);
+    const upload = await validateUploadedFile(tampered, "scan-residue.jpg");
+    await expect(cleanFile(upload, file, path.join(out, "scan-residue.clean.jpg"))).rejects.toMatchObject({
+      name: "CleaningFailedError",
+      category: "provenance_residue"
+    });
+  }, 120_000);
+
+  it("flags every signed original in the structural verifier", () => {
+    for (const file of fixtures) {
+      expect(findProvenanceResidue(new Uint8Array(fs.readFileSync(file))).length, file).toBeGreaterThan(0);
+    }
+  });
+
+  it("keeps the PDF rendering pixel-identical", async () => {
+    const file = fixtures.find((candidate) => candidate.endsWith("express-signed.pdf"));
+    expect(file).toBeDefined();
+    const cleaned = path.join(out, "render-express-signed.pdf");
+    await cleanFile(await validateUploadedFile(fs.readFileSync(file!), "express-signed.pdf"), file!, cleaned);
+    const renderDir = fs.mkdtempSync(path.join(os.tmpdir(), "freshfile-c2pa-render-"));
+    const before = renderPdf(file!, path.join(renderDir, "before"));
+    const after = renderPdf(cleaned, path.join(renderDir, "after"));
+    expect(after.length).toBe(before.length);
+    expect(before.length).toBeGreaterThan(0);
+    before.forEach((page, index) => expect(pixelsIdentical(page, after[index]), page).toBe(true));
+    // Full rewrite: no incremental-update section, no dead manifest stream.
+    const bytes = fs.readFileSync(cleaned);
+    expect(bytes.includes("%BeginExifToolUpdate")).toBe(false);
+    expect(bytes.toString("latin1").match(/%%EOF/g)?.length).toBe(1);
+  }, 120_000);
+
+  it("keeps the TIFF pixels identical", async () => {
+    const file = fixtures.find((candidate) => candidate.endsWith("signed-TUSCANY.TIF"));
+    const unsigned = path.join(root, "src", "TUSCANY.TIF");
+    expect(file).toBeDefined();
+    const cleaned = path.join(out, "pixels-TUSCANY.TIF");
+    await cleanFile(await validateUploadedFile(fs.readFileSync(file!), "signed-TUSCANY.TIF"), file!, cleaned);
+    expect(pixelsIdentical(unsigned, cleaned)).toBe(true);
+  }, 120_000);
+
+  it("keeps the ICC profile and pixels of a signed TIFF that carries one", async () => {
+    // Built at runtime: TUSCANY + the sRGB profile from the PDF fixture, signed
+    // with the c2pa-rs TEST certificate like the other signed fixtures.
+    const pdf = fixtures.find((candidate) => candidate.endsWith("express-signed.pdf"));
+    const unsigned = path.join(root, "src", "TUSCANY.TIF");
+    const manifest = path.join(root, "manifest.json");
+    expect(pdf).toBeDefined();
+    const work = fs.mkdtempSync(path.join(os.tmpdir(), "freshfile-c2pa-icc-"));
+    const icc = path.join(work, "srgb.icc");
+    fs.writeFileSync(icc, execFileSync(exiftool, ["-b", "-ICC_Profile", pdf!]));
+    const withIcc = path.join(work, "tuscany-icc.tif");
+    execFileSync("convert", [unsigned, "-profile", icc, withIcc]);
+    const signed = path.join(work, "signed-tuscany-icc.tif");
+    execFileSync(c2patool, [withIcc, "-m", manifest, "-o", signed, "-f"]);
+    expect(c2paManifestPresent(signed)).toBe(true);
+    expect(iccDescription(signed)).toBe("sRGB IEC61966-2.1");
+
+    const cleaned = path.join(work, "cleaned.tif");
+    await cleanFile(await validateUploadedFile(fs.readFileSync(signed), "signed-tuscany-icc.tif"), signed, cleaned);
+    expect(c2paManifestPresent(cleaned)).toBe(false);
+    expect(findProvenanceResidue(new Uint8Array(fs.readFileSync(cleaned)))).toEqual([]);
+    expect(iccDescription(cleaned)).toBe("sRGB IEC61966-2.1");
+    expect(pixelsIdentical(withIcc, cleaned)).toBe(true);
+  }, 120_000);
 });
 
 describe.skipIf(!run)("C2PA removal (browser cleaners = freshfile.io on-device path)", () => {
@@ -119,6 +248,7 @@ describe.skipIf(!run)("C2PA removal (browser cleaners = freshfile.io on-device p
       fs.writeFileSync(target, cleaned);
       expect(c2paManifestPresent(target)).toBe(false);
       expect(residue(target)).toEqual([]);
+      expect(findProvenanceResidue(cleaned)).toEqual([]);
       expect(decodes(target, file)).toBe(true);
     });
   }

@@ -44,10 +44,16 @@ describe("document cleaner", () => {
       return { stdout: "", stderr: "" };
     };
 
+    const pdfC2paStripper = async (input: string, output: string) => {
+      calls.push("c2pa-strip");
+      await fs.copyFile(input, output);
+    };
+
     await expect(
-      cleanDocumentMetadata(original, cleaned, { format: "pdf", runner: exifRunner, qpdfRunner })
+      cleanDocumentMetadata(original, cleaned, { format: "pdf", runner: exifRunner, qpdfRunner, pdfC2paStripper })
     ).resolves.toMatchObject({ strategy: "pdf-rewrite" });
-    expect(calls).toEqual(["exiftool", "qpdf"]);
+    // C2PA structures are stripped first (ExifTool's -all= leaves them alone).
+    expect(calls).toEqual(["c2pa-strip", "exiftool", "qpdf"]);
     expect(await fs.readFile(cleaned, "utf8")).toContain("rebuilt");
   });
 

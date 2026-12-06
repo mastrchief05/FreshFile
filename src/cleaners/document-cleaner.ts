@@ -6,10 +6,13 @@ import { defaultQpdfRunner } from "../runtime/media-tool-runner";
 import { findSensitiveMetadataKeys, inspectImageMetadata, MetadataValidationError } from "./metadata-cleaner";
 import { cleanOfficeBuffer, ODF_FORMATS, OOXML_FORMATS } from "../formats/office-cleaner";
 import { PackageVerificationError, verifyCleanedOfficeBytes } from "../formats/office-verifier";
+import { stripPdfC2pa } from "../formats/pdf-c2pa-stripper";
 
 export type DocumentCleanerOptions = {
   runner?: ExifToolRunner;
   qpdfRunner?: ToolRunner;
+  // Injectable for tests; defaults to the qpdf-based C2PA stripper.
+  pdfC2paStripper?: (inputPath: string, outputPath: string) => Promise<unknown>;
   timeoutMs?: number;
 };
 
@@ -48,7 +51,17 @@ export async function cleanDocumentMetadata(
     return { outputPath, strategy: "package-rewrite" as const };
   }
 
-  await fs.copyFile(inputPath, outputPath);
+  if (options.format === "pdf") {
+    // C2PA lives in structures ExifTool's -all= leaves alone (/AF associated
+    // files, EmbeddedFiles, /C2PA properties, nested XMP), so strip it first.
+    const strip =
+      options.pdfC2paStripper ??
+      ((input: string, output: string) =>
+        stripPdfC2pa(input, output, { qpdfRunner: options.qpdfRunner, timeoutMs: options.timeoutMs }));
+    await strip(inputPath, outputPath);
+  } else {
+    await fs.copyFile(inputPath, outputPath);
+  }
   if (options.format && plainTextFormats.has(options.format)) {
     return { outputPath, strategy: "copy-no-metadata" as const };
   }

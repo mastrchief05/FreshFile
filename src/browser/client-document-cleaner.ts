@@ -9,6 +9,7 @@ import { cleanOfficeBuffer, ODF_FORMATS, OOXML_FORMATS, OfficeCleanerError } fro
 import { PackageVerificationError, verifyCleanedOfficeBytes } from "../formats/office-verifier";
 import { cleanSvg, SvgCleanerError, validateSvgOutput } from "../formats/svg-cleaner";
 import { readZipEntries, ZipRewriteError } from "../formats/zip-rewriter";
+import { assertNoProvenanceResidue } from "../validation/provenance-verifier";
 
 export class ClientDocumentError extends Error {
   constructor(message: string) {
@@ -113,6 +114,14 @@ function removedTokensForZip(bytes: Uint8Array, kind: BrowserDocumentKind): stri
 }
 
 export function cleanDocumentInBrowser(bytes: Uint8Array, filename: string): ClientDocumentResult {
+  const result = cleanDocumentUnverified(bytes, filename);
+  // Fail closed on any C2PA / Content Credentials residue. Plain text is an
+  // unmodified copy that cannot carry a manifest, so it is not scanned.
+  if (result.strategy !== "copy-no-metadata") assertNoProvenanceResidue(result.bytes);
+  return result;
+}
+
+function cleanDocumentUnverified(bytes: Uint8Array, filename: string): ClientDocumentResult {
   const kind = detectBrowserDocumentKind(bytes, filename);
   if (!kind) {
     throw new ClientDocumentError("Not a document this browser cleaner can handle safely.");

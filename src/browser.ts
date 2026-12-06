@@ -31,6 +31,14 @@ export {
 
 export { createZip, type ZipEntry } from "./browser/client-zip";
 
+export { CleaningFailedError } from "./core/errors";
+export {
+  assertNoProvenanceResidue,
+  findProvenanceResidue,
+  hasProvenanceResidue,
+  type ProvenanceFinding
+} from "./validation/provenance-verifier";
+
 export { PackageVerificationError, verifyCleanedOfficeBytes } from "./formats/office-verifier";
 
 export {
