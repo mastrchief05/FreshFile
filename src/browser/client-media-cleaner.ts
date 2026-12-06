@@ -7,6 +7,7 @@ import { bytesStartWith } from "../core/bytes";
 import { cleanFlac, FlacCleanError } from "../formats/flac-cleaner";
 import { cleanGif, GifCleanError } from "../formats/gif-cleaner";
 import { cleanMp3, Mp3CleanError } from "../formats/mp3-cleaner";
+import { assertNoProvenanceResidue } from "../validation/provenance-verifier";
 
 export class ClientMediaError extends Error {
   constructor(message: string) {
@@ -45,6 +46,13 @@ export function detectBrowserMediaKind(bytes: Uint8Array, filename: string): Bro
 }
 
 export function cleanMediaInBrowser(bytes: Uint8Array, filename: string): ClientMediaResult {
+  const result = cleanMediaUnverified(bytes, filename);
+  // Fail closed on any C2PA / Content Credentials residue.
+  assertNoProvenanceResidue(result.bytes);
+  return result;
+}
+
+function cleanMediaUnverified(bytes: Uint8Array, filename: string): ClientMediaResult {
   const kind = detectBrowserMediaKind(bytes, filename);
   if (!kind) {
     throw new ClientMediaError("Not a media file this browser cleaner can handle safely.");

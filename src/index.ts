@@ -13,6 +13,12 @@ export {
 } from "./core/config";
 
 export { cleanFile, CleaningFailedError, type CleanResult } from "./pipeline/clean-file";
+export {
+  assertNoProvenanceResidue,
+  findProvenanceResidue,
+  hasProvenanceResidue,
+  type ProvenanceFinding
+} from "./validation/provenance-verifier";
 
 export {
   validateUploadedFile,

@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildCleanExifToolArgs,
@@ -205,7 +208,11 @@ describe("metadata cleaner", () => {
 });
 
 describe("TIFF cleaner", () => {
-  it("strips via ImageMagick then restores only colour tags from the original", async () => {
+  it("drops C2PA JUMBF on a private copy, strips via ImageMagick, then restores only colour tags", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "freshfile-tiff-"));
+    const input = path.join(dir, "in.tiff");
+    const output = path.join(dir, "out.tiff");
+    await fs.writeFile(input, "II*\0original");
     const calls: Array<{ tool: string; args: string[] }> = [];
     const imageMagickRunner = async (args: string[]) => {
       calls.push({ tool: "magick", args });
@@ -216,22 +223,42 @@ describe("TIFF cleaner", () => {
       return { stdout: "", stderr: "" };
     };
 
-    await cleanTiffMetadata("/tmp/in.tiff", "/tmp/out.tiff", { imageMagickRunner, exifToolRunner });
+    await cleanTiffMetadata(input, output, { imageMagickRunner, exifToolRunner });
 
-    // Resource limits precede the input (pixel-bomb guard), then strip.
-    expect(calls[0].tool).toBe("magick");
-    expect(calls[0].args.slice(-3)).toEqual(["/tmp/in.tiff", "-strip", "/tmp/out.tiff"]);
-    expect(calls[0].args).toContain("-limit");
-    expect(calls[1].tool).toBe("exiftool");
-    // Colour restore must read from the ORIGINAL, never re-add sensitive tags.
-    expect(calls[1].args).toEqual([
+    // 1) ImageMagick cannot read a TIFF with tag 0xcd41, so JUMBF goes first,
+    //    on a copy (the original stays untouched for the colour restore).
+    const preStripped = `${output}.jumbf.tif`;
+    expect(calls[0]).toEqual({ tool: "exiftool", args: ["-JUMBF:all=", "-overwrite_original", preStripped] });
+    // 2) Resource limits precede the input (pixel-bomb guard), then strip.
+    expect(calls[1].tool).toBe("magick");
+    expect(calls[1].args.slice(-3)).toEqual([preStripped, "-strip", output]);
+    expect(calls[1].args).toContain("-limit");
+    // 3) Colour restore must read from the ORIGINAL, never re-add sensitive tags.
+    expect(calls[2].tool).toBe("exiftool");
+    expect(calls[2].args).toEqual([
       "-tagsfromfile",
-      "/tmp/in.tiff",
+      input,
       "-ICC_Profile",
       "-ColorSpaceTags",
       "-Orientation",
       "-overwrite_original",
-      "/tmp/out.tiff"
+      output
     ]);
+    // The temporary copy is cleaned up and the original is untouched.
+    await expect(fs.access(preStripped)).rejects.toThrow();
+    expect(await fs.readFile(input, "utf8")).toBe("II*\0original");
+  });
+});
+
+describe("C2PA metadata groups", () => {
+  it("treats ExifTool's JUMBF, CBOR and JSON (C2PA manifest) groups as sensitive", () => {
+    expect(
+      findSensitiveMetadataKeys({
+        "JUMBF:JUMDLabel": "c2pa",
+        "CBOR:ClaimGenerator": "SECRET",
+        "JSON:AuthorName": "SECRET",
+        "ICC_Profile:ProfileDescription": "sRGB"
+      })
+    ).toEqual(["JUMBF:JUMDLabel", "CBOR:ClaimGenerator", "JSON:AuthorName"]);
   });
 });

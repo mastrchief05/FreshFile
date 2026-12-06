@@ -19,6 +19,8 @@ export type ErrorCategory =
   | "unsafe_svg"
   | "metadata_tool"
   | "visual_integrity"
+  // C2PA / Content Credentials data survived cleaning (fail closed).
+  | "provenance_residue"
   | "rate_limited"
   | "storage"
   | "configuration"

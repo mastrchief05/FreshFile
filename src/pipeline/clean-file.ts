@@ -17,6 +17,8 @@ import { ExifToolError } from "../runtime/exiftool-runner";
 import type { ValidatedUpload } from "../validation/file-validation";
 import type { CleanerStrategy, ErrorCategory } from "../core/job-types";
 import { categorizeServerKeys, type MetadataCategory } from "../core/metadata-categories";
+import { CleaningFailedError } from "../core/errors";
+import { assertNoProvenanceResidue, PROVENANCE_RESIDUE_MESSAGE } from "../validation/provenance-verifier";
 
 // ExifTool cannot write BMP. BMP files rarely carry embedded metadata, so a
 // byte copy is a valid clean when inspection finds nothing sensitive.
@@ -26,15 +28,7 @@ const EXIFTOOL_UNWRITABLE_IMAGE_FORMATS = new Set(["bmp"]);
 // TIFF, so `-all=` leaves them behind. TIFF is rewritten by ImageMagick instead.
 const IMAGEMAGICK_STRIP_IMAGE_FORMATS = new Set(["tiff"]);
 
-export class CleaningFailedError extends Error {
-  constructor(
-    public readonly category: ErrorCategory,
-    message: string
-  ) {
-    super(message);
-    this.name = "CleaningFailedError";
-  }
-}
+export { CleaningFailedError };
 
 export type CleanResult = {
   strategy: CleanerStrategy;
@@ -76,12 +70,31 @@ function publicFailureMessage(category: ErrorCategory) {
   if (category === "unsafe_svg") return "Unsupported or unsafe SVG content.";
   if (category === "visual_integrity") return "Could not safely clean without changing the file content.";
   if (category === "metadata_tool") return "Processing failed. Required metadata tools could not clean this file safely.";
+  if (category === "provenance_residue") return PROVENANCE_RESIDUE_MESSAGE;
   return "Processing failed.";
 }
 
 // Cleans originalPath into cleanedPath synchronously. Deleting both files is
 // the caller's job (the API route responds with the bytes and removes them).
+//
+// Every output, whatever the strategy, then passes the structural C2PA /
+// Content Credentials verifier: residue fails the clean instead of being
+// delivered (CleaningFailedError "provenance_residue").
 export async function cleanFile(upload: ValidatedUpload, originalPath: string, cleanedPath: string): Promise<CleanResult> {
+  const result = await cleanFileUnverified(upload, originalPath, cleanedPath);
+  // Plain text is a verified byte-for-byte copy and cannot carry a manifest.
+  if (PLAIN_TEXT_FORMATS.has(upload.format)) return result;
+  let cleaned: Uint8Array;
+  try {
+    cleaned = new Uint8Array(await fs.readFile(cleanedPath));
+  } catch {
+    throw new CleaningFailedError("internal", publicFailureMessage("internal"));
+  }
+  assertNoProvenanceResidue(cleaned);
+  return result;
+}
+
+async function cleanFileUnverified(upload: ValidatedUpload, originalPath: string, cleanedPath: string): Promise<CleanResult> {
   try {
     // Compute the removed-metadata summary from the untouched original before
     // cleaning mutates the copy.
@@ -132,6 +145,7 @@ export async function cleanFile(upload: ValidatedUpload, originalPath: string, c
     await validateCleanedDocument(originalPath, cleanedPath, { format: upload.format });
     return { strategy: result.strategy, outputMimeType: upload.mimeType, removedCategories, removedFieldCount };
   } catch (error) {
+    if (error instanceof CleaningFailedError) throw error;
     const category = errorCategory(error);
     throw new CleaningFailedError(category, publicFailureMessage(category));
   }

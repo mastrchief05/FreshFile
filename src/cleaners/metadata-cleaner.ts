@@ -95,6 +95,11 @@ export function buildTiffColorRestoreArgs(originalPath: string, outputPath: stri
   ];
 }
 
+export function buildTiffJumbfStripArgs(filePath: string) {
+  // Removes the C2PA / Content Credentials manifest store (TIFF tag 0xcd41).
+  return ["-JUMBF:all=", "-overwrite_original", filePath];
+}
+
 // TIFF cleaner: ExifTool cannot strip TIFF IFD0 tags, so ImageMagick rewrites the
 // file without metadata and ExifTool then restores only the colour profile.
 export async function cleanTiffMetadata(
@@ -104,7 +109,16 @@ export async function cleanTiffMetadata(
 ) {
   const magick = options.imageMagickRunner ?? defaultImageMagickRunner;
   const exif = options.exifToolRunner ?? defaultExifToolRunner;
-  await magick(buildImageMagickStripArgs(inputPath, outputPath), { timeoutMs: options.timeoutMs ?? 60_000 });
+  // ImageMagick refuses TIFFs carrying the C2PA tag (0xcd41), so the JUMBF
+  // manifest store is dropped first on a private copy of the input.
+  const preStrippedPath = `${outputPath}.jumbf.tif`;
+  try {
+    await fs.copyFile(inputPath, preStrippedPath);
+    await exif(buildTiffJumbfStripArgs(preStrippedPath), { timeoutMs: options.timeoutMs ?? 15_000 });
+    await magick(buildImageMagickStripArgs(preStrippedPath, outputPath), { timeoutMs: options.timeoutMs ?? 60_000 });
+  } finally {
+    await fs.rm(preStrippedPath, { force: true });
+  }
   await exif(buildTiffColorRestoreArgs(inputPath, outputPath), { timeoutMs: options.timeoutMs ?? 15_000 });
   return outputPath;
 }
@@ -248,8 +262,10 @@ const handlerDescriptionKeyPattern = /^(QuickTime|Track\d+):HandlerDescription$/
 const handlerDescriptionValuePattern =
   /^(VideoHandler|SoundHandler|DataHandler|SubtitleHandler|PictureHandler|Core Media (Video|Audio|Data Handler)|Apple (Video|Sound) Media Handler|Apple Alias Data Handler|GPAC ISO (Video|Audio) Handler|L-SMASH (Video|Audio) Handler)$/;
 
+// ^JUMBF/^CBOR/^JSON: C2PA / Content Credentials manifest stores as ExifTool decodes
+// them (JUMBF boxes and their CBOR- or JSON-encoded claims and assertions).
 const sensitivePattern =
-  /(^XMP|^IPTC|^GPS|^Maker|^Photoshop|^JFIF|^ID3|^QuickTime|^Matroska|^Info:|^RIFF|^PDF|^Keys|^ItemList|^UserData|^XML|^ZIP|^OOXML|^EPUB|^RTF|^FlashPix|:GPS|:XMP|:IPTC|Prompt|Workflow|Parameters|NegativePrompt|Seed|Sampler|Scheduler|Model|Generator|Encoder|Encoded|Software|Application|AppVersion|Creator|Author|Artist|Producer|Company|Manager|Copyright|Comment|Description|Title|Subject|Keywords|CreateDate|ModifyDate|CreationDate|ModificationDate|UserComment|Instructions|Credit|Source|History|DocumentID|InstanceID|LastModifiedBy|RevisionNumber|TotalEditTime|Template|Comfy|Automatic1111|StableDiffusion|Midjourney|DALL|Firefly|Leonardo|Ideogram|Gemini)/i;
+  /(^XMP|^JUMBF|^CBOR|^JSON:|^IPTC|^GPS|^Maker|^Photoshop|^JFIF|^ID3|^QuickTime|^Matroska|^Info:|^RIFF|^PDF|^Keys|^ItemList|^UserData|^XML|^ZIP|^OOXML|^EPUB|^RTF|^FlashPix|:GPS|:XMP|:IPTC|Prompt|Workflow|Parameters|NegativePrompt|Seed|Sampler|Scheduler|Model|Generator|Encoder|Encoded|Software|Application|AppVersion|Creator|Author|Artist|Producer|Company|Manager|Copyright|Comment|Description|Title|Subject|Keywords|CreateDate|ModifyDate|CreationDate|ModificationDate|UserComment|Instructions|Credit|Source|History|DocumentID|InstanceID|LastModifiedBy|RevisionNumber|TotalEditTime|Template|Comfy|Automatic1111|StableDiffusion|Midjourney|DALL|Firefly|Leonardo|Ideogram|Gemini)/i;
 
 function isZeroDate(value: unknown) {
   return (

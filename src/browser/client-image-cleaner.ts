@@ -6,6 +6,8 @@
 // DROPPED (fail closed), and any structural surprise throws
 // ClientCleanError — the caller then falls back to the server pipeline.
 
+import { assertNoProvenanceResidue } from "../validation/provenance-verifier";
+
 export class ClientCleanError extends Error {
   constructor(message: string) {
     super(message);
@@ -421,6 +423,9 @@ export function cleanImageInBrowser(bytes: Uint8Array): ClientCleanResult & { ki
   if (unexpected.length > 0) {
     throw new ClientCleanError("Verification failed after cleaning.");
   }
+  // Fail closed on any C2PA / Content Credentials residue (throws
+  // CleaningFailedError "provenance_residue"; callers fall back to the server).
+  assertNoProvenanceResidue(result.cleaned);
 
   return { ...result, kind };
 }

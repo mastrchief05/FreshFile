@@ -58,10 +58,12 @@ RUN /install-c2patool.sh /opt/c2patool/bin \
   && chmod +x /opt/c2patool/c2patool \
   && /opt/c2patool/c2patool --version
 
+# poppler-utils (pdftoppm) renders the PDF fixture before/after cleaning for the
+# pixel-identity check; test stage only, the runtime image does not ship it.
 FROM build AS c2pa
 USER root
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+  && apt-get install -y --no-install-recommends ca-certificates curl python3 poppler-utils \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=c2patool /opt/c2patool /opt/c2patool
 ENV C2PATOOL=/opt/c2patool/c2patool
