@@ -257,17 +257,21 @@ describe("provenance verifier: PDF", () => {
     expect(kinds(pdfWithStream(["1 0 obj << /Type /Catalog /Metadata 5 0 R >> endobj"], xmp))).toEqual(["xmp-provenance"]);
   });
 
-  it("does not flag a PDF whose text is about C2PA, or a bare /C2PA marked-content tag", () => {
-    const content = flateStream(
-      13,
-      "",
-      "BT /F1 12 Tf (About C2PA, /C2PA_Manifest and Content Credentials) Tj ET\n/C2PA /MC1 BDC q Q EMC"
-    );
-    const data = pdfWithStream(
-      ["1 0 obj << /Type /Catalog >> endobj", "11 0 obj << /Type /Page /Resources << /Properties << /MC1 19 0 R >> >> >> endobj", "19 0 obj << >> endobj"],
-      content
-    );
+  it("does not flag a PDF whose page text is about C2PA", () => {
+    const content = flateStream(13, "", "BT /F1 12 Tf (About C2PA, /C2PA_Manifest and Content Credentials) Tj ET\n/Span <</MCID 0>> BDC q Q EMC");
+    const data = pdfWithStream(["1 0 obj << /Type /Catalog >> endobj"], content);
     expect(kinds(data)).toEqual([]);
+  });
+
+  it("flags a leftover /C2PA marked-content tag (BDC or BMC)", () => {
+    const bdc = flateStream(13, "", "q /C2PA /MC1 BDC /Im0 Do EMC Q");
+    expect(kinds(pdfWithStream(["1 0 obj << /Type /Catalog >> endobj"], bdc))).toEqual([
+      "pdf-c2pa-marked-content-in-stream"
+    ]);
+    const bmc = flateStream(13, "", "/C2PA BMC 0 0 m EMC");
+    expect(kinds(pdfWithStream(["1 0 obj << /Type /Catalog >> endobj"], bmc))).toEqual([
+      "pdf-c2pa-marked-content-in-stream"
+    ]);
   });
 });
 

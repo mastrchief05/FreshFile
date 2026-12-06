@@ -140,7 +140,13 @@ path, server and browser:
 - PDF: C2PA associated files (`/AF` with `/AFRelationship /C2PA_Manifest`,
   `application/c2pa` attachments), `/C2PA` property dictionaries and all XMP
   `/Metadata` streams, followed by a full qpdf rewrite so no old revision
-  stays recoverable.
+  stays recoverable. The data-less `/C2PA` marked-content wrapper
+  (`/C2PA /MC1 BDC … EMC`) is removed from page and Form XObject content
+  streams; every drawing operator inside it is kept, so rendering is unchanged.
+- ISO-BMFF (MP4/MOV/M4A/HEIC/AVIF): handler names (encoder fingerprints such as
+  `cavif`) are blanked in place; ICC profiles, pixels and frame timing stay.
+  M4A gapless data (`iTunSMPB`, metadata) is re-expressed as an edit list so the
+  encoder delay is still trimmed on playback.
 - TIFF: the C2PA tag is dropped before the ImageMagick rewrite; ICC profile
   and pixels are preserved.
 
@@ -157,11 +163,11 @@ Limits — what FreshFile does **not** do:
   watermark lookup in a manifest cloud). Visible "AI" labels stay too.
 - **Other PDF attachments stay.** Only C2PA attachments and XMP are removed;
   e.g. a ZUGFeRD/Factur-X invoice XML is kept because it is document content.
-- In PDF content streams the data-less marked-content tag `/C2PA` (a `BDC`
-  operator name) currently remains; the manifest data it pointed to is gone.
-- **Some MOV and AVIF files are currently rejected** (MOV with variable frame
-  rate, AVIF whose encoder name sits in the handler box) — a separate fix is
-  pending. They are never delivered with residue.
+- A PDF content stream FreshFile cannot parse safely is not rewritten; if it
+  still carries a `/C2PA` marked-content tag the clean fails closed.
+- MOV/MP4 files whose metadata ExifTool cannot strip in place fall back to an
+  FFmpeg remux; if that would change the frame count or timing (multi-entry
+  edit lists), the file is rejected rather than delivered with altered timing.
 
 ### Why ExifTool is pinned
 

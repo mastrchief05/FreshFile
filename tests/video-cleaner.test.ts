@@ -109,4 +109,14 @@ describe("video cleaner", () => {
       })
     ).toThrow("codec");
   });
+
+  it("rejects a remux that changes the frame count (e.g. a rewritten edit list)", () => {
+    const original = {
+      streams: [{ codec_type: "video", codec_name: "h264", width: 640, height: 360, avg_frame_rate: "30/1", nb_frames: "374" }],
+      format: { format_name: "mov,mp4,m4a,3gp,3g2,mj2", duration: "12.466667" }
+    };
+    const cleaned = structuredClone(original);
+    cleaned.streams[0].nb_frames = "313";
+    expect(() => validateVideoProbeSnapshots(original, cleaned)).toThrow("frame count");
+  });
 });

@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-import { CleaningFailedError, cleanFile } from "@/pipeline/clean-file";
+import { cleanFile } from "@/pipeline/clean-file";
 import { findProvenanceResidue } from "@/validation/provenance-verifier";
 import { validateUploadedFile } from "@/validation/file-validation";
 import { cleanImageInBrowser, detectBrowserImageKind } from "@/browser/client-image-cleaner";
@@ -31,14 +31,10 @@ const NEEDLES: Array<[string, Buffer]> = [
   ["SECRET-", Buffer.from("SECRET-")]
 ];
 
-// Known gaps: pre-existing, non-C2PA failures (legacy A5, separate PR). The server
-// pipeline REJECTS these files today, so no residue is ever delivered (asserted
-// below); `it.fails` turns red the moment the underlying bug is fixed.
-// The phase-1 C2PA gaps (express-signed.pdf, signed-TUSCANY.TIF) are closed.
-const KNOWN_SERVER_GAPS = new Set([
-  "signed-c.mov", // stream-copy fallback changes VFR frame count (not C2PA-specific)
-  "signed-sample1.avif" // HandlerDescription "cavif - ..." treated as sensitive
-]);
+// Known gaps: none. The phase-1 C2PA gaps (PDF, TIFF) and the legacy A5 media
+// bugs (MOV variable frame rate, AVIF "cavif" handler name) are fixed. Add a
+// file name here (it runs as `it.fails`) only for a documented, rejected gap.
+const KNOWN_SERVER_GAPS = new Set<string>([]);
 
 const exiftool = process.env.EXIFTOOL_PATH ?? "exiftool";
 
@@ -97,6 +93,40 @@ function decodes(file: string, source: string) {
   return r.status === 0;
 }
 
+
+// Every packet's stream, pts, dts and duration (ffprobe), for timing identity.
+function packetTimeline(file: string) {
+  const r = spawnSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "packet=stream_index,pts,dts,duration", "-of", "csv=p=0", file],
+    { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }
+  );
+  expect(r.status, r.stderr).toBe(0);
+  return r.stdout.trim().split("\n");
+}
+
+function streamSummary(file: string) {
+  const r = spawnSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "stream=codec_type,nb_frames,avg_frame_rate,time_base,start_time,duration", "-of", "json", file],
+    { encoding: "utf8" }
+  );
+  return JSON.parse(r.stdout).streams;
+}
+
+// MD5 of the decoded audio (FFmpeg applies edit lists and iTunSMPB alike).
+function decodedAudioMd5(file: string) {
+  const r = spawnSync("ffmpeg", ["-v", "error", "-i", file, "-map", "0:a", "-f", "md5", "-"], { encoding: "utf8" });
+  expect(r.status, r.stderr).toBe(0);
+  return r.stdout.trim();
+}
+
+function exifTag(file: string, tag: string) {
+  return spawnSync(exiftool, ["-q", "-q", "-s3", `-${tag}`, file], { encoding: "utf8" }).stdout.trim();
+}
+
+const magickReadsAvif = spawnSync("convert", ["-list", "format"], { encoding: "utf8" }).stdout.match(/^\s*AVIF\*?\s+\S+\s+r/m) !== null;
+
 const fixtures = run
   ? ["real", "signed"].flatMap((dir) =>
       fs.existsSync(path.join(root, dir))
@@ -134,24 +164,55 @@ describe.skipIf(!run)("C2PA removal (server pipeline = CLI + /api/clean)", () =>
     }, 120_000);
   }
 
-  for (const name of KNOWN_SERVER_GAPS) {
-    const file = fixtures.find((candidate) => path.basename(candidate) === name);
-    if (!file) continue;
-    it(`never delivers C2PA residue for ${name} (rejected or clean)`, async () => {
-      const upload = await validateUploadedFile(fs.readFileSync(file), name);
-      const cleaned = path.join(out, `pre-existing-${name}`);
-      const outcome = await cleanFile(upload, file, cleaned).then(
-        () => "cleaned" as const,
-        (error: unknown) => error
-      );
-      if (outcome === "cleaned") {
-        expect(c2paManifestPresent(cleaned)).toBe(false);
-        expect(findProvenanceResidue(new Uint8Array(fs.readFileSync(cleaned)))).toEqual([]);
-      } else {
-        expect(outcome).toBeInstanceOf(CleaningFailedError);
-      }
-    }, 120_000);
-  }
+  it("unwraps C2PA marked content and drops the property list and EmbeddedFiles (PDF)", async () => {
+    const file = fixtures.find((candidate) => candidate.endsWith("express-signed.pdf"));
+    expect(file).toBeDefined();
+    const cleaned = path.join(out, "mc-express-signed.pdf");
+    await cleanFile(await validateUploadedFile(fs.readFileSync(file!), "express-signed.pdf"), file!, cleaned);
+    const qdf = spawnSync("qpdf", ["--qdf", "--object-streams=disable", cleaned, "-"], { encoding: "latin1" }).stdout;
+    expect(qdf).not.toMatch(/\/C2PA\b/);
+    expect(qdf).not.toMatch(/\/EmbeddedFiles|\/MC1\b/);
+    // Everything inside the wrapper is kept: both images are still drawn.
+    expect(qdf).toMatch(/\/Im0 Do/);
+    expect(qdf).toMatch(/\/Im1 Do/);
+    // Unrelated marked content (/Metadata /MC0 BDC) is untouched.
+    expect(qdf).toMatch(/\/MC0 BDC/);
+  }, 120_000);
+
+  it("keeps every MOV packet's timing (variable frame rate, edit list)", async () => {
+    const file = fixtures.find((candidate) => candidate.endsWith("signed-c.mov"));
+    expect(file).toBeDefined();
+    const cleaned = path.join(out, "timing-signed-c.mov");
+    const result = await cleanFile(await validateUploadedFile(fs.readFileSync(file!), "signed-c.mov"), file!, cleaned);
+    expect(result.strategy).toBe("exiftool-metadata");
+    expect(packetTimeline(cleaned)).toEqual(packetTimeline(file!));
+    expect(streamSummary(cleaned)).toEqual(streamSummary(file!));
+  }, 120_000);
+
+  it("allows AVIF: neutralizes the encoder handler name, image unchanged", async () => {
+    const file = fixtures.find((candidate) => candidate.endsWith("signed-sample1.avif"));
+    expect(file).toBeDefined();
+    expect(exifTag(file!, "HandlerDescription")).toMatch(/cavif/);
+    const cleaned = path.join(out, "handler-sample1.avif");
+    await cleanFile(await validateUploadedFile(fs.readFileSync(file!), "signed-sample1.avif"), file!, cleaned);
+    expect(exifTag(cleaned, "HandlerDescription")).toBe("");
+    expect(fs.readFileSync(cleaned).includes("cavif")).toBe(false);
+    expect(exifTag(cleaned, "ImageSize")).toBe(exifTag(file!, "ImageSize"));
+    if (magickReadsAvif) expect(pixelsIdentical(path.join(root, "src", "sample1.avif"), cleaned)).toBe(true);
+  }, 120_000);
+
+  it("keeps M4A gapless playback (encoder delay as an edit list)", async () => {
+    const file = fixtures.find((candidate) => candidate.endsWith("signed-sample1.m4a"));
+    expect(file).toBeDefined();
+    expect(exifTag(file!, "iTunSMPB")).not.toBe("");
+    const cleaned = path.join(out, "gapless-sample1.m4a");
+    await cleanFile(await validateUploadedFile(fs.readFileSync(file!), "signed-sample1.m4a"), file!, cleaned);
+    // The metadata tag is gone, the playback information is not.
+    expect(exifTag(cleaned, "iTunSMPB")).toBe("");
+    expect(fs.readFileSync(cleaned).includes("elst")).toBe(true);
+    // Same audible samples: priming skipped, padding trimmed, nothing else changed.
+    expect(decodedAudioMd5(cleaned)).toBe(decodedAudioMd5(file!));
+  }, 120_000);
 
   it("fails closed with provenance_residue when residue survives the server clean", async () => {
     // A manifest store hidden in the entropy-coded data survives ExifTool

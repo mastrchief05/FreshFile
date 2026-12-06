@@ -5,6 +5,7 @@ import { defaultExifToolRunner, ExifToolError } from "../runtime/exiftool-runner
 import type { ToolRunner } from "../runtime/media-tool-runner";
 import { defaultFfmpegRunner, defaultFfprobeRunner, MediaToolError } from "../runtime/media-tool-runner";
 import { findSensitiveMetadataKeys, inspectImageMetadata } from "./metadata-cleaner";
+import { neutralizeHandlerNamesInFile } from "./bmff-postprocess";
 
 export type VideoCleanerStrategy = "exiftool-metadata" | "ffmpeg-stream-copy";
 
@@ -24,6 +25,7 @@ export type VideoStream = {
   height?: number;
   avg_frame_rate?: string;
   r_frame_rate?: string;
+  nb_frames?: string;
   sample_rate?: string;
   channels?: number;
   channel_layout?: string;
@@ -103,7 +105,7 @@ export function buildFfprobeArgs(filePath: string) {
     "-v",
     "error",
     "-show_entries",
-    "format=format_name,duration:format_tags:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,sample_rate,channels,channel_layout,pix_fmt,color_range,color_space,color_transfer,color_primaries,display_aspect_ratio,field_order:stream_tags",
+    "format=format_name,duration:format_tags:stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,nb_frames,sample_rate,channels,channel_layout,pix_fmt,color_range,color_space,color_transfer,color_primaries,display_aspect_ratio,field_order:stream_tags",
     "-of",
     "json",
     filePath
@@ -141,6 +143,9 @@ function compareStream(original: VideoStream, cleaned: VideoStream, index: numbe
   assertEqual(`Stream ${index} width`, original.width, cleaned.width);
   assertEqual(`Stream ${index} height`, original.height, cleaned.height);
   assertEqual(`Stream ${index} frame rate`, original.avg_frame_rate, cleaned.avg_frame_rate);
+  // A remux that rewrites the edit list (e.g. variable-frame-rate MOV) changes
+  // how many frames are presented; such a file is rejected, never delivered.
+  assertEqual(`Stream ${index} frame count`, original.nb_frames, cleaned.nb_frames);
   assertEqual(`Stream ${index} sample rate`, original.sample_rate, cleaned.sample_rate);
   assertEqual(`Stream ${index} channels`, original.channels, cleaned.channels);
   assertEqual(`Stream ${index} pixel format`, original.pix_fmt, cleaned.pix_fmt);
@@ -199,6 +204,8 @@ export async function validateCleanedVideo(originalPath: string, cleanedPath: st
 async function cleanWithExifTool(outputPath: string, options: VideoCleanerOptions) {
   const runner = options.exifToolRunner ?? defaultExifToolRunner;
   await runner(buildVideoExifToolArgs(outputPath), { timeoutMs: options.timeoutMs ?? 30_000 });
+  // Handler names are muxer/encoder fingerprints ExifTool cannot write.
+  await neutralizeHandlerNamesInFile(outputPath);
 }
 
 async function cleanWithStreamCopy(inputPath: string, outputPath: string, options: VideoCleanerOptions) {

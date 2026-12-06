@@ -32,9 +32,9 @@ describe("PDF C2PA stripper: update builder", () => {
   it("drops C2PA /AF entries, /C2PA keys and /Metadata, and keeps other associated files", () => {
     const { updates } = buildPdfC2paUpdate(objects);
     expect(updates["obj:8 0 R"]).toEqual({ value: { "/AF": ["6 0 R"], "/Pages": "2 0 R", "/Type": "/Catalog" } });
-    // Page-level /AF emptied -> removed; property list /MC1 stays as an empty dict.
+    // Page-level /AF emptied -> removed; the C2PA property list /MC1 is dropped.
     expect(updates["obj:11 0 R"]).toEqual({
-      value: { "/Type": "/Page", "/Resources": { "/Properties": { "/MC0": "17 0 R", "/MC1": "19 0 R" } } }
+      value: { "/Type": "/Page", "/Resources": { "/Properties": { "/MC0": "17 0 R" } } }
     });
     expect(updates["obj:19 0 R"]).toEqual({ value: {} });
     expect(updates["obj:17 0 R"]).toEqual({ value: {} });
@@ -108,16 +108,34 @@ describe.skipIf(!runMedia)("PDF C2PA stripper with qpdf", () => {
 
     const result = await stripPdfC2pa(input, output);
     expect(result.removedFilespecs).toEqual(["4 0 R"]);
-    expect(result.removedAttachments).toEqual(["manifest.c2pa"]);
+    // The EmbeddedFiles tree held only the manifest: dropped by the update itself.
+    expect(result.removedAttachments).toEqual([]);
+    expect(result.unwrappedStreams).toEqual(["8 0 R"]);
 
     expect(spawnSync("qpdf", ["--check", output]).status).toBe(0);
     const qdf = spawnSync("qpdf", ["--qdf", "--object-streams=disable", output, "-"], { encoding: "latin1" }).stdout;
-    expect(qdf).not.toMatch(/C2PA_Manifest|SECRET-|dcterms:provenance|\/Metadata|\/AF\b/);
+    expect(qdf).not.toMatch(/C2PA|SECRET-|dcterms:provenance|\/Metadata|\/AF\b|\/EmbeddedFiles|\/MC1|BDC|EMC/);
     expect(qdf).toContain("/Im0 Do");
     // Image stream data kept although its dictionary lost /Metadata.
     expect(qdf).toContain("\xff\x00\x00");
     expect(findProvenanceResidue(new Uint8Array(await fs.readFile(output)))).toEqual([]);
     // Temp JSON files are cleaned up.
     expect((await fs.readdir(dir)).sort()).toEqual(["in.pdf", "out.pdf"]);
+  });
+
+  it("keeps a non-C2PA attachment and its EmbeddedFiles tree", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "freshfile-pdfc2pa-"));
+    const input = path.join(dir, "in.pdf");
+    const output = path.join(dir, "out.pdf");
+    const pdf = buildC2paPdf()
+      .toString("latin1")
+      .replace("/Names [(manifest.c2pa) 4 0 R]", "/Names [(invoice.xml) 11 0 R (manifest.c2pa) 4 0 R]")
+      .replace("trailer", "11 0 obj\n<< /Type /Filespec /F (invoice.xml) /AFRelationship /Data >>\nendobj\ntrailer");
+    await fs.writeFile(input, Buffer.from(pdf, "latin1"));
+    const result = await stripPdfC2pa(input, output);
+    expect(result.removedAttachments).toEqual(["manifest.c2pa"]);
+    const qdf = spawnSync("qpdf", ["--qdf", "--object-streams=disable", output, "-"], { encoding: "latin1" }).stdout;
+    expect(qdf).toContain("invoice.xml");
+    expect(qdf).not.toContain("manifest.c2pa");
   });
 });
