@@ -15,7 +15,9 @@ export class MediaToolError extends Error {
     message: string,
     public readonly tool: MediaTool,
     public readonly reason: "failed" | "timeout" | "missing_binary",
-    public readonly stderr?: string
+    public readonly stderr?: string,
+    public readonly exitCode?: number | null,
+    public readonly signal?: NodeJS.Signals | null
   ) {
     super(message);
     this.name = "MediaToolError";
@@ -72,14 +74,14 @@ function runTool(tool: MediaTool, binaryPath: string, args: string[], timeoutMs:
       }
     });
 
-    child.on("close", (code) => {
+    child.on("close", (code, signal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeout);
       if (code === 0) {
         resolve({ stdout, stderr });
       } else {
-        reject(new MediaToolError(`${tool} failed.`, tool, "failed", stderr));
+        reject(new MediaToolError(`${tool} failed.`, tool, "failed", stderr, code, signal));
       }
     });
   });
