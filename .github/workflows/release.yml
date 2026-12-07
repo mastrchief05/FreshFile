@@ -5,7 +5,7 @@ on:
     tags: ["v*"]
 
 # Least privilege: the default token is read-only; each job requests only the
-# scopes it needs (npm publishes with provenance + creates the GitHub release,
+# scopes it needs (npm publishes via Trusted Publishing with provenance + creates the GitHub release,
 # docker pushes to GHCR, homebrew uses its own deploy key).
 permissions:
   contents: read
@@ -15,7 +15,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the GitHub release
-      id-token: write # npm provenance
+      id-token: write # npm Trusted Publishing (OIDC) + provenance
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -23,11 +23,18 @@ jobs:
           node-version: 26
           cache: npm
           registry-url: https://registry.npmjs.org
+      - name: Ensure npm >= 11.5 (required for Trusted Publishing)
+        run: |
+          if ! node -e "const [a,b]=process.argv[1].split('.').map(Number);process.exit(a>11||(a===11&&b>=5)?0:1)" "$(npm -v)"; then
+            npm install -g npm@latest
+          fi
+          npm -v
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
       - name: Publish to npm with provenance
+        # Authenticates via npm Trusted Publishing (GitHub OIDC); no NPM_TOKEN.
         # Skip when this version was already published manually.
         run: |
           VERSION=$(node -p "require('./package.json').version")
@@ -36,8 +43,6 @@ jobs:
           else
             npm publish --provenance --access public
           fi
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
       - name: Pack tarball for the GitHub release
         run: npm pack
       - name: Create GitHub release
