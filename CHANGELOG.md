@@ -1,6 +1,25 @@
 # Changelog
 
-## 1.3.0 — 2026-12-06
+## 1.3.1 — 2026-12-07
+
+First npm release of the C2PA work: **1.3.0 was never published to npm**
+(its npm publish failed), so 1.3.1 contains everything from 1.3.0 below plus:
+
+### Fixed
+- **PDF:** the `/C2PA` marked-content wrapper (`BDC`/`EMC`) and its `/MC1`
+  property entry are removed from content streams; an empty `EmbeddedFiles`
+  name tree left behind after removing the manifest is dropped too. The
+  verifier now rejects any remaining `/C2PA` tag.
+- **AVIF/HEIF:** the `hdlr` handler name is cleared.
+- **MOV:** cleaned in place, so variable-frame-rate MOV files are no longer
+  rejected; a remux that would change the frame count is refused.
+- **M4A:** the gapless playback offset is preserved as an edit list.
+
+### Changed
+- Releases are published to npm via Trusted Publishing (GitHub OIDC) with
+  provenance; no long-lived npm token.
+
+## 1.3.0 — 2026-12-06 (not published to npm)
 
 ### Added
 - **C2PA / Content Credentials removal** on every path (CLI, library, Docker,
