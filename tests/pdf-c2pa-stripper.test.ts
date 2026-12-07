@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { buildPdfC2paUpdate, findC2paFilespecs, stripPdfC2pa } from "@/formats/pdf-c2pa-stripper";
+import { defaultQpdfRunner, MediaToolError, type ToolRunner } from "@/runtime/media-tool-runner";
 import { findProvenanceResidue } from "@/validation/provenance-verifier";
 
 // Object graph shaped like qpdf --json-output=2 for the Adobe Express sample:
@@ -98,6 +99,21 @@ function buildC2paPdf() {
   return Buffer.from(out, "latin1");
 }
 
+// Surfaces qpdf's arguments, exit code/signal and stderr when a call fails, so a
+// CI-only failure (e.g. the 1.3.1 release Docker build) is diagnosable from the log.
+const loggingQpdf: ToolRunner = async (args, options) => {
+  try {
+    return await defaultQpdfRunner(args, options);
+  } catch (error) {
+    if (error instanceof MediaToolError) {
+      console.error(
+        `qpdf ${args.join(" ")}\n  reason=${error.reason} exitCode=${error.exitCode} signal=${error.signal}\n  stderr=${error.stderr ?? ""}`
+      );
+    }
+    throw error;
+  }
+};
+
 describe.skipIf(!runMedia)("PDF C2PA stripper with qpdf", () => {
   it("removes every C2PA structure, keeps image data, and leaves no dead bytes", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "freshfile-pdfc2pa-"));
@@ -106,7 +122,7 @@ describe.skipIf(!runMedia)("PDF C2PA stripper with qpdf", () => {
     await fs.writeFile(input, buildC2paPdf());
     expect(findProvenanceResidue(new Uint8Array(await fs.readFile(input))).length).toBeGreaterThan(0);
 
-    const result = await stripPdfC2pa(input, output);
+    const result = await stripPdfC2pa(input, output, { qpdfRunner: loggingQpdf });
     expect(result.removedFilespecs).toEqual(["4 0 R"]);
     // The EmbeddedFiles tree held only the manifest: dropped by the update itself.
     expect(result.removedAttachments).toEqual([]);
@@ -132,7 +148,7 @@ describe.skipIf(!runMedia)("PDF C2PA stripper with qpdf", () => {
       .replace("/Names [(manifest.c2pa) 4 0 R]", "/Names [(invoice.xml) 11 0 R (manifest.c2pa) 4 0 R]")
       .replace("trailer", "11 0 obj\n<< /Type /Filespec /F (invoice.xml) /AFRelationship /Data >>\nendobj\ntrailer");
     await fs.writeFile(input, Buffer.from(pdf, "latin1"));
-    const result = await stripPdfC2pa(input, output);
+    const result = await stripPdfC2pa(input, output, { qpdfRunner: loggingQpdf });
     expect(result.removedAttachments).toEqual(["manifest.c2pa"]);
     const qdf = spawnSync("qpdf", ["--qdf", "--object-streams=disable", output, "-"], { encoding: "latin1" }).stdout;
     expect(qdf).toContain("invoice.xml");
