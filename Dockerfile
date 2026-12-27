@@ -10,8 +10,8 @@
 # XML metadata, silently weakening post-clean validation. libio-string-perl
 # (IO::String) covers the same decoding when ExifTool reads from a pipe.
 FROM node:26-bookworm-slim AS tools
-ENV EXIFTOOL_VERSION=13.68
-ENV EXIFTOOL_SHA256=d258d058c14feaefbffcc6a1776c45cadd1d29ee3fa6ff5533f558ca8c8a9523
+ENV EXIFTOOL_VERSION=13.70
+ENV EXIFTOOL_SHA256=8595934072836d89a956e565a58c820d8c3e012a0e4d17a2af527d6880eedac5
 ENV EXIFTOOL_PATH=/opt/exiftool/exiftool
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl perl libarchive-zip-perl libio-string-perl ffmpeg imagemagick qpdf \
